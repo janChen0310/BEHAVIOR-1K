@@ -2602,6 +2602,11 @@ class StarterSemanticActionPrimitives(BaseActionPrimitiveSet):
         candidate_joint_positions = th.stack(candidate_joint_positions)
         canonical_joint_positions = th.stack(canonical_joint_positions)
 
+        # The chassis is permanently lifted onto its casters by a RIGID offset baked into the
+        # base_footprint_rz -> base joint (localPos0 z = mount + caster radius, see bake_base_lift.py),
+        # so the base collision spheres clear the floor here with NO runtime intervention. CuRobo builds
+        # its kinematics from that USD, so the lift propagates automatically.
+
         # If an object is grasped, we need to pass it to the collision checker
         # obj_in_hand = self._get_obj_in_hand()
         # attached_obj = {self.robot.eef_link_names[self.arm]: obj_in_hand.root_link} if obj_in_hand is not None else None
@@ -2697,10 +2702,18 @@ class StarterSemanticActionPrimitives(BaseActionPrimitiveSet):
         """
         if isinstance(self.robot, HolonomicBaseRobot):
             base_joints = self.robot.get_joint_positions()[self.robot.base_idx]
-            pos = th.tensor([pose_2d[0], pose_2d[1], base_joints[2]], dtype=th.float32)
-            euler_intrinsic_xyz = th.tensor([base_joints[3], base_joints[4], pose_2d[2]], dtype=th.float32)
-            mat = T.euler_intrinsic2mat(euler_intrinsic_xyz)
-            orn = T.mat2quat(mat)
+            if base_joints.shape[0] >= 5:
+                # 6-DOF floating base (R1/Tiago): preserve the current z, roll, pitch (base_idx = x,y,z,rx,ry,rz)
+                pos = th.tensor([pose_2d[0], pose_2d[1], base_joints[2]], dtype=th.float32)
+                euler_intrinsic_xyz = th.tensor([base_joints[3], base_joints[4], pose_2d[2]], dtype=th.float32)
+                mat = T.euler_intrinsic2mat(euler_intrinsic_xyz)
+                orn = T.mat2quat(mat)
+            else:
+                # 3-DOF planar base (TidyBot): z is a fixed joint and there is no roll/pitch (base_idx =
+                # x,y,rz) -- keep the base_footprint's current z and set yaw only.
+                cur_z = float(self.robot.get_position_orientation()[0][2])
+                pos = th.tensor([pose_2d[0], pose_2d[1], cur_z], dtype=th.float32)
+                orn = T.euler2quat(th.tensor([0.0, 0.0, pose_2d[2]], dtype=th.float32))
         else:
             pos = th.tensor([pose_2d[0], pose_2d[1], 0.0], dtype=th.float32)
             orn = T.euler2quat(th.tensor([0.0, 0.0, pose_2d[2]], dtype=th.float32))

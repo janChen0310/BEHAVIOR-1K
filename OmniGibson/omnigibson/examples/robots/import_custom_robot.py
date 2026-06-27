@@ -2,6 +2,7 @@
 Helper script to download BEHAVIOR-1K dataset and assets.
 """
 
+import os
 import xml.etree.ElementTree as ET
 from copy import deepcopy
 from pathlib import Path
@@ -399,7 +400,7 @@ def add_sensor(stage, root_prim, sensor_type, link_name, parent_link_name=None, 
             stage=stage,
             link_prim_path=link_prim_path,
         )
-        link_prim_xform = lazy.isaacsim.core.prims.xform_prim.XFormPrim(prim_path=link_prim_path)
+        link_prim_xform = lazy.isaacsim.core.prims.xform_prim.XFormPrim(link_prim_path)
 
         # Create fixed joint to connect the two together
         create_joint(
@@ -413,14 +414,23 @@ def add_sensor(stage, root_prim, sensor_type, link_name, parent_link_name=None, 
 
         # Set child prim to the appropriate local pose -- this should be the parent local pose transformed by
         # the additional offset
-        parent_prim_xform = lazy.isaacsim.core.prims.xform_prim.XFormPrim(prim_path=parent_path)
-        parent_pos, parent_quat = parent_prim_xform.get_local_pose()
+        parent_prim_xform = lazy.isaacsim.core.prims.xform_prim.XFormPrim(parent_path)
+        parent_pos, parent_quat = parent_prim_xform.get_local_poses()
+        # get_local_poses may return batched arrays; squeeze to single pose
+        import numpy as np
+        if hasattr(parent_pos, 'ndim') and parent_pos.ndim > 1:
+            parent_pos = parent_pos.squeeze(0)
+        if hasattr(parent_quat, 'ndim') and parent_quat.ndim > 1:
+            parent_quat = parent_quat.squeeze(0)
         parent_quat = parent_quat[[1, 2, 3, 0]]
-        parent_pose = T.pose2mat((th.tensor(parent_pos), th.tensor(parent_quat)))
+        parent_pose = T.pose2mat((th.tensor(parent_pos, dtype=th.float32), th.tensor(parent_quat, dtype=th.float32)))
         offset_pose = T.pose2mat((pos_offset, ori_offset))
         child_pose = parent_pose @ offset_pose
         link_pos, link_quat = T.mat2pose(child_pose)
-        link_prim_xform.set_local_pose(link_pos, link_quat[[3, 0, 1, 2]])
+        link_prim_xform.set_local_poses(
+            np.array(link_pos.numpy(), dtype=np.float32).reshape(1, 3),
+            np.array(link_quat[[3, 0, 1, 2]].numpy(), dtype=np.float32).reshape(1, 4),
+        )
 
     else:
         # Otherwise, link prim MUST exist
@@ -846,9 +856,13 @@ def import_custom_robot(config):
         cfg = Dict(yaml.load(f, yaml.Loader))
 
     # Convert URDF -> USD
+    from omnigibson.macros import gm
+    dataset_root = os.path.join(gm.DATA_PATH, "custom_dataset")
+    os.makedirs(dataset_root, exist_ok=True)
     urdf_path, usd_path, prim = import_og_asset_from_urdf(
         category="robot",
         model=cfg.name,
+        dataset_root=dataset_root,
         urdf_path=cfg.urdf_path,
         collision_method=cfg.collision.decompose_method,
         coacd_links=cfg.collision.coacd_links,

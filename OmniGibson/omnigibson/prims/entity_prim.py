@@ -200,6 +200,19 @@ class EntityPrim(XFormPrim):
         # Keep track of all the links we will create. We can't create that just yet because we need to find
         # the base link first.
         links_to_create = {}
+
+        def _record_joint_child(joint_prim):
+            """Helper to record the body1 target of a joint as a child link."""
+            type_name = joint_prim.GetPrimTypeInfo().GetTypeName().lower()
+            if "joint" not in type_name:
+                return
+            relationships = {r.GetName(): r for r in joint_prim.GetRelationships()}
+            if "physics:body0" not in relationships or "physics:body1" not in relationships:
+                return
+            # Only record if this is NOT a fixed link tying us to the world (i.e.: no target for body0)
+            if len(relationships["physics:body0"].GetTargets()) > 0:
+                joint_children.add(relationships["physics:body1"].GetTargets()[0].pathString.split("/")[-1])
+
         for prim in self._prim.GetChildren():
             link_name = prim.GetName()
             prim_type_name = prim.GetPrimTypeInfo().GetTypeName()
@@ -213,12 +226,16 @@ class EntityPrim(XFormPrim):
                 # Also iterate through all children to infer joints and determine the children of those joints
                 # We will use this info to infer which link is the base link!
                 for child_prim in prim.GetChildren():
-                    if "joint" in child_prim.GetPrimTypeInfo().GetTypeName().lower():
-                        # Store the child target of this joint
-                        relationships = {r.GetName(): r for r in child_prim.GetRelationships()}
-                        # Only record if this is NOT a fixed link tying us to the world (i.e.: no target for body0)
-                        if len(relationships["physics:body0"].GetTargets()) > 0:
-                            joint_children.add(relationships["physics:body1"].GetTargets()[0].pathString.split("/")[-1])
+                    _record_joint_child(child_prim)
+
+            elif self._prim_type == PrimType.RIGID and prim_type_name == "Scope":
+                # Newer URDF importers may place joints in a Scope (e.g. "joints")
+                for child_prim in prim.GetChildren():
+                    _record_joint_child(child_prim)
+
+            elif self._prim_type == PrimType.RIGID and "joint" in prim_type_name.lower():
+                # Joints placed directly as children of the root prim
+                _record_joint_child(prim)
 
             elif self._prim_type == PrimType.CLOTH and prim_type_name == "Mesh":
                 # For cloth objects, process Meshes as cloth links
@@ -1452,7 +1469,12 @@ class EntityPrim(XFormPrim):
             return self.root_link.compute_particle_positions()
         else:
             points_world = [link.collision_boundary_points_world for link in self._links.values()]
-            return th.cat([p for p in points_world if p is not None], dim=0)
+            valid_points = [p for p in points_world if p is not None]
+            if len(valid_points) == 0:
+                # Fallback: use link positions when no collision meshes exist
+                positions = [link.get_position_orientation()[0].unsqueeze(0) for link in self._links.values()]
+                return th.cat(positions, dim=0)
+            return th.cat(valid_points, dim=0)
 
     @property
     def aabb(self):

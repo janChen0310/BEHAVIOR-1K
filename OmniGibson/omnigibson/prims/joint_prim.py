@@ -113,12 +113,9 @@ class JointPrim(BasePrim):
         # Add joint state API if this is a revolute or prismatic joint
         self._joint_type = JointType.get_type(self._prim.GetTypeName().split("Physics")[-1])
         if self.is_single_dof:
-            # We MUST already have the joint state API defined beforehand in the USD
-            # This is because physx complains if we try to add physx APIs AFTER a simulation step occurs, which
-            # happens because joint prims are usually created externally during an EntityPrim's initialization phase
-            assert self._prim.HasAPI(
-                lazy.pxr.PhysxSchema.JointStateAPI
-            ), "Revolute or Prismatic joints must already have JointStateAPI added!"
+            # Apply JointStateAPI if it's not already present (newer URDF importers may omit it)
+            if not self._prim.HasAPI(lazy.pxr.PhysxSchema.JointStateAPI):
+                lazy.pxr.PhysxSchema.JointStateAPI.Apply(self._prim, "angular" if self._joint_type == JointType.JOINT_REVOLUTE else "linear")
 
         # Possibly set the bodies
         if "body0" in self._load_config and self._load_config["body0"] is not None:

@@ -70,7 +70,13 @@ class XFormPrim(BasePrim):
 
         # Cache the original scale from the USD so that when EntityPrim sets the scale for each link (Rigid/ClothPrim),
         # the new scale is with respect to the original scale. XFormPrim's scale always matches the scale in the USD.
-        self.original_scale = th.tensor(self.get_attribute("xformOp:scale"))
+        scale_val = self.get_attribute("xformOp:scale")
+        if scale_val is None:
+            # Some prims (e.g. from newer URDF importers) may not have xform ops pre-set.
+            # Add them now as a fallback.
+            self._set_xform_properties()
+            scale_val = self.get_attribute("xformOp:scale")
+        self.original_scale = th.tensor(scale_val)
 
         # Grab the attached material if it exists
         if self.has_material():

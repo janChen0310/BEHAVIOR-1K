@@ -1147,31 +1147,49 @@ def convert_urdf_to_usd(
         assert referenced_wrapper_prim.IsValid()
 
         child_prim = referenced_wrapper_prim.GetChild("mesh")
-        assert child_prim.IsValid()
-        child_path = child_prim.GetPath()
+        if not child_prim.IsValid():
+            # DAE/Collada imports may create children with different names;
+            # fall back to the first child prim.
+            children = list(referenced_wrapper_prim.GetChildren())
+            if len(children) > 0:
+                child_prim = children[0]
 
-        # Duplicate the properties on the parent prim onto the child.
-        for attr in parent_prim.GetAttributes():
-            if attr.IsAuthored():
-                # Get attribute info
-                attr_name = attr.GetName()
-                attr_type = attr.GetTypeName()
+        if child_prim and child_prim.IsValid():
+            child_path = child_prim.GetPath()
 
-                # Create or get the attribute on destination
-                dest_attr = child_prim.CreateAttribute(attr_name, attr_type)
+            # Duplicate the properties on the parent prim onto the child.
+            for attr in parent_prim.GetAttributes():
+                if attr.IsAuthored():
+                    attr_name = attr.GetName()
+                    attr_type = attr.GetTypeName()
+                    dest_attr = child_prim.CreateAttribute(attr_name, attr_type)
+                    if attr.HasValue():
+                        dest_attr.Set(attr.Get())
 
-                # Copy the value
-                if attr.HasValue():
-                    dest_attr.Set(attr.Get())
+            # Delete the parent prim
+            del side_stage.GetRootLayer().GetPrimAtPath(grandparent_path).nameChildren[parent_path.name]
 
-        # Delete the parent prim
-        del side_stage.GetRootLayer().GetPrimAtPath(grandparent_path).nameChildren[parent_path.name]
+            # Move the child prim to the parent's path.
+            assert lazy.pxr.Sdf.CopySpec(side_stage.GetRootLayer(), child_path, side_stage.GetRootLayer(), parent_path)
 
-        # Move the child prim to the parent's path.
-        assert lazy.pxr.Sdf.CopySpec(side_stage.GetRootLayer(), child_path, side_stage.GetRootLayer(), parent_path)
-
-        # Delete the child's original path
-        del side_stage.GetRootLayer().GetPrimAtPath(child_path.GetParentPath()).nameChildren[child_path.name]
+            # Delete the child's original path
+            del side_stage.GetRootLayer().GetPrimAtPath(child_path.GetParentPath()).nameChildren[child_path.name]
+        else:
+            # The referenced prim IS the mesh (no children) — e.g. DAE imports.
+            # Copy the referenced prim's attributes onto the parent, then
+            # replace the parent with a copy of the referenced prim.
+            for attr in referenced_wrapper_prim.GetAttributes():
+                if attr.IsAuthored():
+                    attr_name = attr.GetName()
+                    attr_type = attr.GetTypeName()
+                    dest_attr = parent_prim.CreateAttribute(attr_name, attr_type)
+                    if attr.HasValue():
+                        dest_attr.Set(attr.Get())
+            # Also copy parent attrs onto referenced prim, then swap.
+            ref_path = referenced_wrapper_prim.GetPath()
+            # Delete parent, copy referenced prim in its place
+            del side_stage.GetRootLayer().GetPrimAtPath(grandparent_path).nameChildren[parent_path.name]
+            assert lazy.pxr.Sdf.CopySpec(side_stage.GetRootLayer(), ref_path, side_stage.GetRootLayer(), parent_path)
 
     # Remove the meshes hierarchy altogether
     del side_stage.GetRootLayer().rootPrims["meshes"]
@@ -2464,7 +2482,7 @@ def import_og_asset_from_urdf(
         urdf_path=urdf_path,
         obj_category=category,
         obj_model=model,
-        dataset_root=dataset_root,
+        dataset_name=os.path.basename(dataset_root),
         use_omni_convex_decomp=False,  # We already pre-decomposed the values, so don' use omni convex decomp
         use_usda=use_usda,
         merge_fixed_joints=merge_fixed_joints,

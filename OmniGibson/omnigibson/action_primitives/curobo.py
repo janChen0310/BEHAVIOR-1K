@@ -218,7 +218,7 @@ class CuRoboMotionGenerator:
             for link_name in mg.kinematics.link_names:
                 target_pos[link_name], target_quat[link_name] = self.robot.links[link_name].get_position_orientation()
 
-            if use_eyes_targets:
+            if use_eyes_targets and "eyes" in self.robot.links:
                 eyes_pos, eyes_quat = self.robot.links["eyes"].get_position_orientation()
                 # Set the eyes targets to be one meter away from the eyes link in the minus z direction
                 # (i.e. the eyes are already looking at the target)
