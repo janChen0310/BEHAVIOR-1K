@@ -177,6 +177,28 @@ TASK_CUSTOM_LISTS = {
         },
         "blacklist": None,
     },
+    ("datagen_picking_up_trash", "house_single_floor"): {
+        "whitelist": {
+            "can__of__soda.n.01": {
+                "can_of_soda": {
+                    "itolcg": None,
+                    "lugwcz": None,
+                    "opivig": None
+                }
+            },
+            "ashcan.n.01": {
+                "trash_can": {
+                    "wkxtxh": None
+                }
+            },
+            "countertop.n.01": {
+                "countertop": {
+                    "kelker": None
+                }
+            }
+        },
+        "blacklist": None,
+    },
 }
 
 # with open("task_custom_lists.json", "r") as f:

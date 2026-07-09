@@ -8,6 +8,7 @@ runnable examples.
 
 import inspect
 import math
+import os
 
 import time
 import random
@@ -227,6 +228,11 @@ class StarterSemanticActionPrimitives(BaseActionPrimitiveSet):
                 embodiment_types=curobo_embodiment_types,
                 use_eyes_targets=enable_head_tracking,
                 restrict_torso_joint_limits=real_robot_mode,
+                # Pin curobo to the same physical GPU OmniGibson renders/simulates on. Without this
+                # curobo defaults to cuda:0, so multi-GPU workers (selected via OMNIGIBSON_GPU_ID,
+                # NOT CUDA_VISIBLE_DEVICES -- the latter breaks Omniverse's Vulkan enumeration on
+                # non-zero GPUs) would all pile their motion-planning onto physical GPU 0.
+                device=f"cuda:{int(macros.globals.GPU_ID)}" if macros.globals.GPU_ID is not None else "cuda:0",
             )
         )
 
@@ -1461,7 +1467,11 @@ class StarterSemanticActionPrimitives(BaseActionPrimitiveSet):
                 .cpu()
                 .float()
             )
-            q_traj = self._motion_generator.add_linearly_interpolated_waypoints(traj=q_traj, max_inter_dist=0.01)
+            # [JC] MP execution speed knob: waypoint spacing in joint space. Default 0.01 rad
+            # yields very slow, dense execution; JC_MP_INTER_DIST (e.g. 0.025) coarsens it for
+            # ~2.5x faster arm transits (free-space only -- the final waypoint is exact).
+            q_traj = self._motion_generator.add_linearly_interpolated_waypoints(
+                traj=q_traj, max_inter_dist=float(os.environ.get("JC_MP_INTER_DIST", "0.01")))
             self.mp_err = "None"
 
         return q_traj
@@ -1477,6 +1487,15 @@ class StarterSemanticActionPrimitives(BaseActionPrimitiveSet):
     ):
         dist_threshold = m.LOW_PRECISION_DIST_THRESHOLD if low_precision else m.DEFAULT_DIST_THRESHOLD
         angle_threshold = m.LOW_PRECISION_ANGLE_THRESHOLD if low_precision else m.DEFAULT_ANGLE_THRESHOLD
+        # [JC] Nav-endpoint precision override: _navigate_to_pose hardcodes low_precision=True
+        # (10cm/0.2rad acceptance -- fine for R1's long arms). TidyBot's arm compensates only
+        # ~+-3cm of base error at the re-anchored drop target, so 10cm base error -> release
+        # lands 10-25cm off (the dominant generation failure). Env-var tightening to match the
+        # arm's window, applied at BOTH _execute_motion_plan variants.
+        if os.environ.get("JC_NAV_DIST_THRESH"):
+            dist_threshold = float(os.environ["JC_NAV_DIST_THRESH"])
+        if os.environ.get("JC_NAV_ANGLE_THRESH"):
+            angle_threshold = float(os.environ["JC_NAV_ANGLE_THRESH"])
 
         for i, joint_pos in enumerate(q_traj):
             # indented_print(f"Executing motion plan step {i + 1}/{len(q_traj)}")
@@ -2229,6 +2248,15 @@ class StarterSemanticActionPrimitives(BaseActionPrimitiveSet):
         """
         dist_threshold = m.LOW_PRECISION_DIST_THRESHOLD if low_precision else m.DEFAULT_DIST_THRESHOLD
         angle_threshold = m.LOW_PRECISION_ANGLE_THRESHOLD if low_precision else m.DEFAULT_ANGLE_THRESHOLD
+        # [JC] Nav-endpoint precision override: _navigate_to_pose hardcodes low_precision=True
+        # (10cm/0.2rad acceptance -- fine for R1's long arms). TidyBot's arm compensates only
+        # ~+-3cm of base error at the re-anchored drop target, so 10cm base error -> release
+        # lands 10-25cm off (the dominant generation failure). Env-var tightening to match the
+        # arm's window, applied at BOTH _execute_motion_plan variants.
+        if os.environ.get("JC_NAV_DIST_THRESH"):
+            dist_threshold = float(os.environ["JC_NAV_DIST_THRESH"])
+        if os.environ.get("JC_NAV_ANGLE_THRESH"):
+            angle_threshold = float(os.environ["JC_NAV_ANGLE_THRESH"])
 
         end_pose = self._get_robot_pose_from_2d_pose(pose_2d)
 
@@ -2349,6 +2377,19 @@ class StarterSemanticActionPrimitives(BaseActionPrimitiveSet):
         """
         distance_lo, distance_hi = m.BASE_POSE_SAMPLING_LOWER_BOUND, m.BASE_POSE_SAMPLING_UPPER_BOUND
         yaw_lo, yaw_hi = -math.pi, math.pi
+        # [JC] Constrain base-pose sampling to the executor-proven annulus. The default 0.4-1.0m
+        # at any angle passes curobo's IK filter (planner reach), but TidyBot's tilt-constrained
+        # QP executor only tracks the replayed eef path from a narrow standoff band (~0.6m for
+        # the drop) -- poses outside it release the object 10-30cm short in the sampled direction.
+        # JC_BASE_SAMPLE_LO/HI bound the distance; JC_BASE_SAMPLE_YAWC/YAWS optionally restrict
+        # the angular sector around the target (center/half-spread, radians).
+        if os.environ.get("JC_BASE_SAMPLE_LO"):
+            distance_lo = float(os.environ["JC_BASE_SAMPLE_LO"])
+        if os.environ.get("JC_BASE_SAMPLE_HI"):
+            distance_hi = float(os.environ["JC_BASE_SAMPLE_HI"])
+        if os.environ.get("JC_BASE_SAMPLE_YAWC") and os.environ.get("JC_BASE_SAMPLE_YAWS"):
+            _c = float(os.environ["JC_BASE_SAMPLE_YAWC"]); _s = float(os.environ["JC_BASE_SAMPLE_YAWS"])
+            yaw_lo, yaw_hi = _c - _s, _c + _s
 
         if eef_pose is None:
             eef_pose, _ = self._sample_grasp_pose(obj)

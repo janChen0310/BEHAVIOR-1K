@@ -8,7 +8,7 @@ import omnigibson as og
 import omnigibson.lazy as lazy
 import omnigibson.utils.transform_utils as T
 from omnigibson.robots.holonomic_base_robot import HolonomicBaseRobot
-from omnigibson.robots.manipulation_robot import ManipulationRobot
+from omnigibson.robots.manipulation_robot import GraspingPoint, ManipulationRobot
 from omnigibson.robots.mobile_manipulation_robot import MobileManipulationRobot
 from omnigibson.controllers import HolonomicBaseJointController, MultiFingerGripperController
 from omnigibson.utils.asset_utils import get_dataset_path
@@ -304,6 +304,26 @@ class TidyBot(HolonomicBaseRobot, MobileManipulationRobot):
     def finger_joint_names(self):
         # Hand-E prismatic finger joints. q=0 fully closed, q=0.025 fully open.
         return _ArmAliasedDict({"0": ["hande_left_finger_joint", "hande_right_finger_joint"]})
+
+    @property
+    def _assisted_grasp_start_points(self):
+        # Hand-E parallel-jaw: rays cast from the left finger pad toward the right finger pad,
+        # crossing the grip pocket. Needed even in "physical" grasping mode: nav collision
+        # checking (motion_planning_utils.detect_robot_collision_in_sim with ignore_obj_in_hand)
+        # uses _find_gripper_raycast_collisions to identify the held object, which KeyErrors on
+        # arm "0" without these (aborts the whole generation attempt whenever the robot contacts
+        # anything mid-drive while carrying).
+        return _ArmAliasedDict({"0": [
+            GraspingPoint(link_name="hande_left_finger", position=th.tensor([0.0, 0.0, 0.0])),
+            GraspingPoint(link_name="hande_left_finger", position=th.tensor([0.0, 0.0, 0.02])),
+        ]})
+
+    @property
+    def _assisted_grasp_end_points(self):
+        return _ArmAliasedDict({"0": [
+            GraspingPoint(link_name="hande_right_finger", position=th.tensor([0.0, 0.0, 0.0])),
+            GraspingPoint(link_name="hande_right_finger", position=th.tensor([0.0, 0.0, 0.02])),
+        ]})
 
     @property
     def arm_workspace_range(self):
