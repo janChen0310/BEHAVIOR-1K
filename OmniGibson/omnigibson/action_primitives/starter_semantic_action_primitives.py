@@ -2100,12 +2100,34 @@ class StarterSemanticActionPrimitives(BaseActionPrimitiveSet):
             target_pos["eyes"] = self.target_eyes_pose[0]
             target_quat["eyes"] = self.target_eyes_pose[1]
 
+        # [JC] Base MP plans from wherever the robot currently stands, and for this task that
+        # is pressed up against the counter it just grasped from. Modelled at its TRUE size the
+        # base overlaps the counter slab, so CuRobo rejects the START state and no path is ever
+        # found -- at every trash-can position, which reads as "the kitchen is too tight" but is
+        # really "the robot is parked inside the furniture". Pushing the base back instead only
+        # got ~20-30% yield vs 63% and spends arm reach, and it cannot help at all with the
+        # grasped can (attached to the gripper, so it is part of the start state too).
+        # Excluding the object(s) the robot is legitimately touching is the same trick the grasp
+        # path already uses (ignore_objects=[obj] when planning to a grasp pose). Everything
+        # else -- cabinet doors, appliances, the trash can -- still collides normally.
+        _ign = os.environ.get("JC_NAV_IGNORE", "").strip()
+        ignore_objects = None
+        if _ign:
+            _want = [s.strip() for s in _ign.split(",") if s.strip()]
+            ignore_objects = [o for o in self.robot.scene.objects
+                              if any(w in o.name for w in _want)]
+            if ignore_objects:
+                print("[JC NAV] ignoring %d object(s) for base MP: %s"
+                      % (len(ignore_objects), [o.name for o in ignore_objects]), flush=True)
+                skip_obstacle_update = False   # must rebuild the world to apply the exclusions
+
         print("Base motion planning")
         q_traj = self._plan_joint_motion(
             target_pos,
             target_quat,
             embodiment_selection=CuRoboEmbodimentSelection.BASE,
             skip_obstacle_update=skip_obstacle_update,
+            ignore_objects=ignore_objects,
         )
 
         # If no valid MP was found, yield None (don't return None, that does not work)
@@ -2115,8 +2137,93 @@ class StarterSemanticActionPrimitives(BaseActionPrimitiveSet):
         # # remove later
         # yield None
 
+        q_traj = self._face_travel_direction(q_traj)
+
         # low precision is mainly added for clean pan task
         yield from self._execute_motion_plan(q_traj, low_precision=True)
+
+    def _face_travel_direction(self, q_traj, blend=12):
+        """Re-orient the base along a planned path so it drives FORWARD instead of sideways.
+
+        Both the start and goal base yaws are chosen to point the ARM at its target, so they end
+        up nearly equal; with a uniform cspace_distance_weight the cheapest path is then a pure
+        translation. Measured on a generated demo: the base covered 5.03 m while its yaw moved
+        19 deg, leaving the base camera >90 deg from the direction of travel for 100% of the
+        drive and essentially reversing for 90% of it. The policy is trained to navigate blind.
+
+        Only the rz column is rewritten -- the planned (x, y) path, which is what CuRobo
+        collision-checked, is untouched. That is safe because the base collision model is a ring
+        of spheres plus a centre, i.e. rotationally symmetric about the base z-axis, so yaw
+        cannot change the swept volume. (If the sphere model is ever made asymmetric, this
+        assumption dies with it and the path must be re-validated.)
+
+        Endpoints are preserved exactly: the first sample keeps the current yaw and the last
+        keeps the planned manipulation yaw, with `blend` samples of ramp at each end so the turn
+        happens in place rather than as a step.
+        """
+        if os.environ.get("JC_NAV_FACE_TRAVEL") != "1":
+            return q_traj
+        try:
+            names = [j.joint_name for j in self.robot.joints.values()]
+            ix = names.index("base_footprint_x_joint")
+            iy = names.index("base_footprint_y_joint")
+            irz = names.index("base_footprint_rz_joint")
+            if q_traj.shape[0] < 2 * blend + 4:
+                return q_traj  # too short to be worth turning for
+
+            q = q_traj.clone()
+            xy = q[:, [ix, iy]].detach().cpu().numpy()
+            yaw0, yaw1 = float(q[0, irz]), float(q[-1, irz])
+
+            d = np.diff(xy, axis=0)
+            seg = np.linalg.norm(d, axis=1)
+            if seg.sum() < 0.30:
+                return q_traj  # barely moves; turning would be noise
+
+            # Heading from a LOOKAHEAD, not consecutive samples. Consecutive differences are
+            # dominated by sub-millimetre jitter wherever the base is nearly stationary, and
+            # feeding that in produced 8615 deg of commanded turning over 5 m (~24 spins) when
+            # validated against a recorded path. Looking ahead a fixed arc-length gives a stable
+            # tangent, and stationary stretches inherit the last real heading.
+            n_pts = len(xy)
+            cum = np.concatenate([[0.0], np.cumsum(seg)])
+            look = 0.20  # metres of lookahead
+            head = np.zeros(n_pts)
+            last = yaw0
+            for i in range(n_pts):
+                j = int(np.searchsorted(cum, cum[i] + look))
+                j = min(j, n_pts - 1)
+                v = xy[j] - xy[i]
+                if np.linalg.norm(v) > 0.02:
+                    last = np.arctan2(v[1], v[0])
+                head[i] = last
+            # backfill the tail, which has no lookahead left
+            for i in range(n_pts - 2, -1, -1):
+                if cum[-1] - cum[i] < look:
+                    head[i] = head[i + 1] if i + 1 < n_pts else head[i]
+            head = np.unwrap(head)
+            # keep the travel heading in the same revolution as the start yaw
+            head += np.round((yaw0 - head[0]) / (2 * np.pi)) * 2 * np.pi
+
+            target = head.copy()
+            n = len(target)
+            r = np.linspace(0.0, 1.0, blend)
+            target[:blend] = (1 - r) * yaw0 + r * head[:blend]
+            # Land on the goal yaw expressed in the SAME revolution as the path heading. Forcing
+            # the raw yaw1 here instead injected a 2*pi step on the final sample -- same pose,
+            # but the controller sees a 350 deg instantaneous spin command.
+            end = yaw1 + np.round((head[-1] - yaw1) / (2 * np.pi)) * 2 * np.pi
+            target[n - blend:] = (1 - r) * head[n - blend:] + r * end
+            target[0], target[-1] = yaw0, end
+
+            q[:, irz] = th.tensor(target, dtype=q.dtype, device=q.device)
+            print("[JC NAV] yaw re-oriented to travel: %.1f deg of turning over %.2f m"
+                  % (float(np.abs(np.diff(target)).sum() * 180.0 / np.pi), float(seg.sum())),
+                  flush=True)
+            return q
+        except Exception as exc:
+            print("[JC NAV] face-travel rewrite skipped (%s)" % exc, flush=True)
+            return q_traj
 
     # (TODO) add a function to draw curobo-generated plans.
     def _draw_plan(self, plan):
