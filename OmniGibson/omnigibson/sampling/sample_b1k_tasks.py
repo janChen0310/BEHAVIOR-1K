@@ -199,6 +199,46 @@ TASK_CUSTOM_LISTS = {
         },
         "blacklist": None,
     },
+    ("datagen_make_coffee", "house_single_floor"): {
+        # Pour "milk" (white sugar cube) from a teacup and "coffee" (brown die) from an
+        # open toy box into a wide coffee cup, all on the kelker kitchen countertop.
+        # All vessel models verified to carry a `fillable` meta link (required by
+        # Inside.get_value for both init-sampling verification and goal evaluation).
+        # Whitelist values are size specs: None = native scale, float = uniform scale.
+        "whitelist": {
+            "coffee_cup.n.01": {
+                "coffee_cup": {
+                    "nbhcgu": 1.4,  # widest standard cup (87mm body); 1.4x -> ~120mm catch basin
+                }
+            },
+            "teacup.n.02": {
+                "teacup": {
+                    "tfzfam": None,  # 73mm handle-less low cup: rim pinch fits Hand-E 50mm stroke
+                }
+            },
+            "toy_box.n.01": {
+                "toy_box": {
+                    "kvithq": None,  # 118x126x63mm open box, single rigid body, no lid/flaps
+                }
+            },
+            "lump_sugar.n.01": {
+                "sugar_cube": {
+                    "xqhxqy": None,  # 20mm pure-white cube = "milk" token
+                }
+            },
+            "die.n.01": {
+                "dice": {
+                    "rcgtzz": None,  # 17.6mm wood-brown die = "coffee" token
+                }
+            },
+            "countertop.n.01": {
+                "countertop": {
+                    "kelker": None
+                }
+            }
+        },
+        "blacklist": None,
+    },
 }
 
 # with open("task_custom_lists.json", "r") as f:

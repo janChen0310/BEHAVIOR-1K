@@ -1,0 +1,32 @@
+(define (problem datagen_make_coffee-0)
+    (:domain omnigibson)
+
+    (:objects
+        coffee_cup.n.01_1 - coffee_cup.n.01
+        teacup.n.02_1 - teacup.n.02
+        toy_box.n.01_1 - toy_box.n.01
+        lump_sugar.n.01_1 - lump_sugar.n.01
+        die.n.01_1 - die.n.01
+        countertop.n.01_1 - countertop.n.01
+        floor.n.01_1 - floor.n.01
+        agent.n.01_1 - agent.n.01
+    )
+
+    (:init
+        (ontop coffee_cup.n.01_1 countertop.n.01_1)
+        (ontop teacup.n.02_1 countertop.n.01_1)
+        (ontop toy_box.n.01_1 countertop.n.01_1)
+        (inside lump_sugar.n.01_1 teacup.n.02_1)
+        (inside die.n.01_1 toy_box.n.01_1)
+        (inroom countertop.n.01_1 kitchen)
+        (inroom floor.n.01_1 kitchen)
+        (ontop agent.n.01_1 floor.n.01_1)
+    )
+
+    (:goal
+        (and
+            (inside ?lump_sugar.n.01_1 ?coffee_cup.n.01_1)
+            (inside ?die.n.01_1 ?coffee_cup.n.01_1)
+        )
+    )
+)
